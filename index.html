@@ -67,7 +67,8 @@ const LIFF_ID = '2013381590-67BRms3X';
 const API_URL = 'ここにApps ScriptのウェブアプリURLを貼る';
 
 // ===== 状態 =====
-const state = { date:'', time:'19:00', people:2, name:'', seat:[], seatKind:'', special:'', course:false, route:'電話', note:'' };
+const state = { date:'', time:'19:00', people:2, name:'', phone:'', seat:[], seatKind:'', special:'', course:false, route:'電話', note:'' };
+let HAS_TEL = false;   // 修正のとき、すでに電話番号が登録されているか
 let EDIT_ID = '';   // 「直す」ボタンから開いたときの予約ID
 
 // ===== 空き状況（その日の予約） =====
@@ -124,6 +125,7 @@ function loadEditParams() {
   state.course = P.get('c') === '1';
   state.route = P.get('r') || '電話';
   state.note = P.get('no') || '';
+  HAS_TEL = P.get('tel') === '1';
   const s = P.get('s') || '未定';
   state.seat = []; state.seatKind = ''; state.special = '';
   if (s === '貸切') state.special = '貸切';
@@ -137,6 +139,12 @@ const SEAT_MAX = { 'テーブル1':3,'テーブル2':5,'テーブル3':5,'テー
                    '個室1':5,'個室2':5,'個室3':6,'個室4':5,'個室5':6 };
 
 function esc(x) { return String(x).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// 電話番号：数字だけにして、0から始まる10〜11桁ならOK
+function phoneDigits() {
+  return String(state.phone || '').replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\D/g, '');
+}
+function phoneOk() { const d = phoneDigits(); return d === '' || /^0\d{9,10}$/.test(d); }
 
 function todayJst() {
   const d = new Date(Date.now() + 9 * 3600e3);
@@ -197,6 +205,14 @@ function render() {
     </div>
 
     <div class="card">
+      <div class="label">お客様の電話番号（任意）</div>
+      <input type="tel" id="phoneInput" inputmode="numeric" autocomplete="off"
+        placeholder="${HAS_TEL ? '登録済み（変えるときだけ入力）' : '例: 09012345678'}">
+      <div class="sub">番号はグループのトークには出ません（カードでは一部を隠して表示）</div>
+      <div class="err" id="phoneWarn"></div>
+    </div>
+
+    <div class="card">
       <div class="label">席</div>
       <div class="availNote" id="availNote"></div>
       <div class="sub" style="margin:0 0 6px">2階個室</div>
@@ -248,6 +264,7 @@ function bind() {
   document.getElementById('minus').onclick = () => { if (state.people > 1) state.people--; update(); };
   document.getElementById('plus').onclick = () => { if (state.people < 60) state.people++; update(); };
   document.getElementById('nameInput').oninput = e => { state.name = e.target.value; update(); };
+  document.getElementById('phoneInput').oninput = e => { state.phone = e.target.value; update(); };
   document.getElementById('noteInput').oninput = e => { state.note = e.target.value; update(); };
 
   document.querySelectorAll('.seat').forEach(el => el.onclick = () => {
@@ -281,7 +298,7 @@ function seatToken() {
 }
 
 // BOTが読める一言に変換
-function buildMessage() {
+function buildMessage(telKey) {
   const d = new Date(state.date + 'T12:00:00Z');
   const md = (d.getUTCMonth() + 1) + '/' + d.getUTCDate();
   const name = state.name.replace(/[\s　]+/g, '').replace(/(様|さん)$/, '');
@@ -291,6 +308,8 @@ function buildMessage() {
   const st = seatToken(); if (st) parts.push(st);
   if (state.course) parts.push('コース');
   parts.push(state.route);
+  // 電話番号の数字はトークに書かない（BOTに預けた引換番号だけ）
+  if (telKey) parts.push('電話番号あり', 'TEL:#' + telKey);
   const note = state.note.replace(/[\s　]+/g, '・').trim();
   if (note) parts.push('備考:' + note);
   return parts.join(' ');
@@ -348,11 +367,12 @@ function update() {
   if (cap && state.people > cap) warns.push(`⚠ 選んだ席は${cap}名までです`);
   document.getElementById('seatWarn').innerHTML = warns.map(esc).join('<br>');
 
-  const ok = state.date && state.time && state.people > 0 && state.name.trim();
+  document.getElementById('phoneWarn').textContent = phoneOk() ? '' : '0から始まる10〜11桁の番号を入れてください';
+  const ok = state.date && state.time && state.people > 0 && state.name.trim() && phoneOk();
   document.getElementById('sendBtn').disabled = !ok;
   document.getElementById('preview').textContent = ok
-    ? '送る内容: ' + buildMessage()
-    : 'お名前を入れると送れます';
+    ? '送る内容: ' + buildMessage(phoneDigits() ? '…' : '').replace(/ TEL:#…/, '')
+    : (state.name.trim() ? '電話番号を確認してください' : 'お名前を入れると送れます');
 }
 
 async function send() {
@@ -360,12 +380,21 @@ async function send() {
   const err = document.getElementById('err');
   err.textContent = '';
   btn.disabled = true;
-  const text = buildMessage();
   try {
-    await liff.sendMessages([{ type: 'text', text: text }]);
+    // 電話番号はトークに書かず、先にBOTへ預けて引換番号をもらう
+    let telKey = '';
+    if (phoneDigits()) {
+      if (!/^https:\/\//.test(API_URL)) throw new Error('電話番号を送るにはAPI_URLの設定が必要です');
+      const res = await fetch(API_URL, { method: 'POST',
+        body: JSON.stringify({ action: 'stashPhone', token: liff.getAccessToken(), phone: phoneDigits() }) });
+      const j = await res.json();
+      if (!j.ok) throw new Error(j.error || '電話番号を預けられませんでした');
+      telKey = j.key;
+    }
+    await liff.sendMessages([{ type: 'text', text: buildMessage(telKey) }]);
     liff.closeWindow();
   } catch (e) {
-    err.textContent = '送れませんでした: ' + (e.message || e) + '（予約用グループのトークにあるリンクから開いてください）';
+    err.textContent = '送れませんでした: ' + (e.message || e);
     btn.disabled = false;
   }
 }

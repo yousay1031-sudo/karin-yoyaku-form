@@ -38,6 +38,15 @@
   .send:disabled { background:#ccc; }
   .msg { padding:16px; text-align:center; color:var(--sub); }
   .err { color:var(--main); font-size:13px; margin-top:6px; }
+  .chip.busy { background:#ececec; color:#999; border-color:#ddd; }
+  .chip.busy.on { background:#c5221f; color:#fff; border-color:#c5221f; }
+  .grid5 .chip small { display:block; font-size:10px; line-height:1.3; margin-top:2px;
+                       white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .availNote { font-size:12px; color:var(--sub); margin:0 0 8px; }
+  .dayList { font-size:13px; line-height:1.7; }
+  .dayList .r { display:flex; gap:8px; }
+  .dayList .t { font-weight:bold; min-width:44px; }
+  .dayList .s { margin-left:auto; color:var(--sub); }
 </style>
 </head>
 <body>
@@ -54,10 +63,54 @@
 <script>
 // ===== 設定 =====
 const LIFF_ID = '2013381590-67BRms3X';
+// 予約BOT（Apps Script）のウェブアプリURL。…/exec で終わるもの
+const API_URL = 'ここにApps ScriptのウェブアプリURLを貼る';
 
 // ===== 状態 =====
 const state = { date:'', time:'19:00', people:2, name:'', seat:[], seatKind:'', special:'', course:false, route:'電話', note:'' };
 let EDIT_ID = '';   // 「直す」ボタンから開いたときの予約ID
+
+// ===== 空き状況（その日の予約） =====
+const availCache = {};
+let availState = 'off';   // off / loading / ok / err
+let availErr = '';
+function hm(t) { const m = String(t).match(/(\d+):(\d+)/); return m ? Number(m[1]) * 60 + Number(m[2]) : 0; }
+function stayMin() { const j = availCache[state.date]; return (j && j.defaultStay) || 120; }
+
+async function loadAvail(ymd) {
+  if (!/^https:\/\//.test(API_URL)) { availState = 'off'; update(); return; }
+  if (availCache[ymd]) { availState = 'ok'; update(); return; }
+  availState = 'loading'; update();
+  try {
+    const res = await fetch(API_URL, { method: 'POST',
+      body: JSON.stringify({ action: 'avail', token: liff.getAccessToken(), date: ymd }) });
+    const j = await res.json();
+    if (!j.ok) throw new Error(j.error || '読み込めませんでした');
+    availCache[ymd] = j;
+    if (state.date === ymd) availState = 'ok';
+  } catch (e) {
+    if (state.date === ymd) { availState = 'err'; availErr = e.message || String(e); }
+  }
+  update();
+}
+
+// 席ごとの予約 { '個室2': [{s,e,time,name,people}] }（修正中の予約は除く）
+function busyMap() {
+  const j = availCache[state.date];
+  const m = {};
+  if (!j) return m;
+  j.reservations.filter(r => r.id !== EDIT_ID).forEach(r => {
+    const seats = r.seat === '貸切' ? Object.keys(SEAT_MAX) : String(r.seat).split('+').filter(x => SEAT_MAX[x]);
+    const s = hm(r.time), e = s + (Number(r.stay) || 120);
+    seats.forEach(x => (m[x] = m[x] || []).push({ s, e, time: r.time, name: r.name, people: r.people }));
+  });
+  return m;
+}
+// 選んでいる時間と重なる予約
+function hitsNow(list) {
+  const s = hm(state.time), e = s + stayMin();
+  return (list || []).filter(b => s < b.e && b.s < e);
+}
 
 // 「直す」ボタンから開いたとき、今の内容をフォームに入れる
 function loadEditParams() {
@@ -82,6 +135,8 @@ function loadEditParams() {
 const WEEK = ['日','月','火','水','木','金','土'];
 const SEAT_MAX = { 'テーブル1':3,'テーブル2':5,'テーブル3':5,'テーブル4':5,'テーブル5':5,
                    '個室1':5,'個室2':5,'個室3':6,'個室4':5,'個室5':6 };
+
+function esc(x) { return String(x).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 function todayJst() {
   const d = new Date(Date.now() + 9 * 3600e3);
@@ -116,6 +171,10 @@ function render() {
         ${[0,1,2].map(i => `<div class="chip" data-date="${addDays(t,i)}">${['今日','明日','明後日'][i]} ${dateLabel(addDays(t,i))}</div>`).join('')}
       </div>
       <div style="margin-top:8px"><input type="date" id="dateInput" min="${state.date && state.date < t ? state.date : t}"></div>
+      <div id="dayListWrap" style="display:none;margin-top:10px">
+        <div class="label" id="dayListTitle">この日の予約</div>
+        <div class="dayList" id="dayList"></div>
+      </div>
     </div>
 
     <div class="card">
@@ -139,10 +198,11 @@ function render() {
 
     <div class="card">
       <div class="label">席</div>
+      <div class="availNote" id="availNote"></div>
       <div class="sub" style="margin:0 0 6px">2階個室</div>
-      <div class="grid5">${[1,2,3,4,5].map(n => `<div class="chip seat" data-seat="個室${n}">${n}<br><small>${SEAT_MAX['個室'+n]}名</small></div>`).join('')}</div>
+      <div class="grid5">${[1,2,3,4,5].map(n => `<div class="chip seat" data-seat="個室${n}">${n}<small data-cap="個室${n}">${SEAT_MAX['個室'+n]}名</small></div>`).join('')}</div>
       <div class="sub" style="margin:10px 0 6px">テーブル</div>
-      <div class="grid5">${[1,2,3,4,5].map(n => `<div class="chip seat" data-seat="テーブル${n}">${n}<br><small>${SEAT_MAX['テーブル'+n]}名</small></div>`).join('')}</div>
+      <div class="grid5">${[1,2,3,4,5].map(n => `<div class="chip seat" data-seat="テーブル${n}">${n}<small data-cap="テーブル${n}">${SEAT_MAX['テーブル'+n]}名</small></div>`).join('')}</div>
       <div class="chips" style="margin-top:10px">
         <div class="chip sp" data-sp="個室">2階個室（番号は後で）</div>
         <div class="chip sp" data-sp="テーブル">テーブル（番号は後で）</div>
@@ -210,6 +270,7 @@ function setDate(ymd) {
   state.date = ymd;
   document.getElementById('dateInput').value = ymd;
   update();
+  loadAvail(ymd);
 }
 
 function seatToken() {
@@ -224,7 +285,8 @@ function buildMessage() {
   const d = new Date(state.date + 'T12:00:00Z');
   const md = (d.getUTCMonth() + 1) + '/' + d.getUTCDate();
   const name = state.name.replace(/[\s　]+/g, '').replace(/(様|さん)$/, '');
-  const parts = EDIT_ID ? ['予約変更', 'ID:' + EDIT_ID] : ['予約'];
+  // 先頭の【フォーム】が付いたものだけをBOTが登録する
+  const parts = EDIT_ID ? ['【フォーム】予約変更', 'ID:' + EDIT_ID] : ['【フォーム】予約'];
   parts.push(md, state.time, state.people + '名', name);
   const st = seatToken(); if (st) parts.push(st);
   if (state.course) parts.push('コース');
@@ -243,10 +305,48 @@ function update() {
   document.querySelectorAll('.course').forEach(el => el.classList.toggle('on', (el.dataset.c === '1') === state.course));
   document.querySelectorAll('.route').forEach(el => el.classList.toggle('on', el.dataset.r === state.route));
 
-  // 人数オーバーの注意
+  // 空き状況：選んだ時間に予約がある席は灰色＋「18:00 田中」
+  const busy = busyMap();
+  document.querySelectorAll('.seat').forEach(el => {
+    const seat = el.dataset.seat;
+    const hits = availState === 'ok' ? hitsNow(busy[seat]) : [];
+    el.classList.toggle('busy', hits.length > 0);
+    const cap = el.querySelector('small');
+    cap.textContent = hits.length ? hits[0].time + ' ' + hits[0].name : SEAT_MAX[seat] + '名';
+  });
+  const note = document.getElementById('availNote');
+  note.textContent = availState === 'loading' ? '空き状況を確認中…'
+    : availState === 'ok' ? '灰色の席は、選んだ時間に予約が入っています（' + stayMin() / 60 + '時間で計算）'
+    : availState === 'err' ? '空き状況を読み込めませんでした（入力・送信はできます）' + (availErr ? '：' + availErr : '')
+    : '';
+
+  // この日の予約一覧
+  const j = availCache[state.date];
+  const wrap = document.getElementById('dayListWrap');
+  if (availState === 'ok' && j) {
+    const list = j.reservations.filter(r => r.id !== EDIT_ID);
+    wrap.style.display = 'block';
+    document.getElementById('dayListTitle').textContent = 'この日の予約（' + list.length + '件）';
+    document.getElementById('dayList').innerHTML = list.length
+      ? list.map(r => `<div class="r"><span class="t">${r.time}</span><span>${r.people}名 ${esc(r.name)}様</span><span class="s">${esc(String(r.seat).replace(/\+(個室|テーブル)/g, '+'))}</span></div>`).join('')
+      : '<div style="color:#999">まだ予約はありません</div>';
+  } else {
+    wrap.style.display = 'none';
+  }
+
+  // 注意：重なり・人数オーバー
+  const warns = [];
+  if (availState === 'ok') {
+    state.seat.forEach(seat => hitsNow(busy[seat]).forEach(b =>
+      warns.push(`⚠ ${seat}は ${b.time}〜 ${b.name}様（${b.people}名）の予約と重なっています`)));
+    if (state.special === '貸切') {
+      const any = Object.keys(busy).some(k => hitsNow(busy[k]).length);
+      if (any) warns.push('⚠ 選んだ時間に、ほかの予約が入っています');
+    }
+  }
   const cap = state.seat.reduce((a, s) => a + SEAT_MAX[s], 0);
-  document.getElementById('seatWarn').textContent =
-    (cap && state.people > cap) ? `⚠ 選んだ席は${cap}名までです` : '';
+  if (cap && state.people > cap) warns.push(`⚠ 選んだ席は${cap}名までです`);
+  document.getElementById('seatWarn').innerHTML = warns.map(esc).join('<br>');
 
   const ok = state.date && state.time && state.people > 0 && state.name.trim();
   document.getElementById('sendBtn').disabled = !ok;

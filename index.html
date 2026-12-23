@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>電話予約の入力｜かりん</title>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<style>
+  :root { --main:#b3261e; --bg:#faf7f5; --line:#e3dcd7; --text:#222; --sub:#777; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; font-size:16px; }
+  header { background:var(--main); color:#fff; padding:14px 16px; font-weight:bold; font-size:17px; }
+  main { padding:12px 14px 120px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
+  .label { font-size:13px; color:var(--sub); margin-bottom:8px; font-weight:bold; }
+  .req::after { content:" 必須"; color:var(--main); font-size:11px; }
+  input[type=text], input[type=date], select, textarea {
+    width:100%; font-size:17px; padding:10px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  textarea { min-height:60px; resize:vertical; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chip { border:1px solid var(--line); background:#fff; border-radius:20px; padding:9px 14px;
+          font-size:15px; cursor:pointer; user-select:none; }
+  .chip.on { background:var(--main); border-color:var(--main); color:#fff; font-weight:bold; }
+  .grid5 { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; }
+  .grid5 .chip { text-align:center; padding:10px 0; border-radius:8px; }
+  .sub { font-size:12px; color:var(--sub); margin-top:6px; }
+  .stepper { display:flex; align-items:center; gap:10px; }
+  .stepper button { width:48px; height:48px; border-radius:50%; border:1px solid var(--line);
+                    background:#fff; font-size:24px; }
+  .stepper .num { font-size:26px; font-weight:bold; min-width:60px; text-align:center; }
+  .bottom { position:fixed; left:0; right:0; bottom:0; background:#fff; border-top:1px solid var(--line);
+            padding:10px 14px calc(10px + env(safe-area-inset-bottom)); }
+  .preview { font-size:13px; color:var(--sub); margin-bottom:8px; word-break:break-all; }
+  .send { width:100%; background:var(--main); color:#fff; border:none; border-radius:10px;
+          padding:14px; font-size:17px; font-weight:bold; }
+  .send:disabled { background:#ccc; }
+  .msg { padding:16px; text-align:center; color:var(--sub); }
+  .err { color:var(--main); font-size:13px; margin-top:6px; }
+</style>
+</head>
+<body>
+<header>📞 電話予約の入力</header>
+<main id="app">
+  <div class="msg" id="loading">読み込み中…</div>
+</main>
+<div class="bottom" id="bottom" style="display:none">
+  <div class="preview" id="preview"></div>
+  <button class="send" id="sendBtn" disabled>グループに送って登録</button>
+  <div class="err" id="err"></div>
+</div>
+
+<script>
+// ===== 設定 =====
+const LIFF_ID = 'ここにLIFF IDを貼る';   // 例: 2001234567-AbCdEfGh
+
+// ===== 状態 =====
+const state = { date:'', time:'19:00', people:2, name:'', seat:[], seatKind:'', special:'', course:false, route:'電話', note:'' };
+const WEEK = ['日','月','火','水','木','金','土'];
+const SEAT_MAX = { 'テーブル1':3,'テーブル2':5,'テーブル3':5,'テーブル4':5,'テーブル5':5,
+                   '個室1':5,'個室2':5,'個室3':6,'個室4':5,'個室5':6 };
+
+function todayJst() {
+  const d = new Date(Date.now() + 9 * 3600e3);
+  return d.toISOString().slice(0, 10);
+}
+function addDays(ymd, n) {
+  const d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+function dateLabel(ymd) {
+  const d = new Date(ymd + 'T12:00:00Z');
+  return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '（' + WEEK[d.getUTCDay()] + '）';
+}
+
+// ===== 画面 =====
+function render() {
+  const t = todayJst();
+  const times = [];
+  for (let m = 16 * 60; m <= 22 * 60 + 30; m += 15) {
+    times.push(String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'));
+  }
+  document.getElementById('app').innerHTML = `
+    <div class="card">
+      <div class="label req">日付</div>
+      <div class="chips" id="dateChips">
+        ${[0,1,2].map(i => `<div class="chip" data-date="${addDays(t,i)}">${['今日','明日','明後日'][i]} ${dateLabel(addDays(t,i))}</div>`).join('')}
+      </div>
+      <div style="margin-top:8px"><input type="date" id="dateInput" min="${t}"></div>
+    </div>
+
+    <div class="card">
+      <div class="label req">来店時刻</div>
+      <select id="timeSel">${times.map(x => `<option ${x===state.time?'selected':''}>${x}</option>`).join('')}</select>
+    </div>
+
+    <div class="card">
+      <div class="label req">人数</div>
+      <div class="stepper">
+        <button type="button" id="minus">−</button>
+        <div class="num" id="peopleNum">${state.people}名</div>
+        <button type="button" id="plus">＋</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label req">お名前（名字だけでOK）</div>
+      <input type="text" id="nameInput" placeholder="例: 田中" autocomplete="off">
+    </div>
+
+    <div class="card">
+      <div class="label">席</div>
+      <div class="sub" style="margin:0 0 6px">個室</div>
+      <div class="grid5">${[1,2,3,4,5].map(n => `<div class="chip seat" data-seat="個室${n}">${n}<br><small>${SEAT_MAX['個室'+n]}名</small></div>`).join('')}</div>
+      <div class="sub" style="margin:10px 0 6px">テーブル</div>
+      <div class="grid5">${[1,2,3,4,5].map(n => `<div class="chip seat" data-seat="テーブル${n}">${n}<br><small>${SEAT_MAX['テーブル'+n]}名</small></div>`).join('')}</div>
+      <div class="chips" style="margin-top:10px">
+        <div class="chip sp" data-sp="個室">個室（番号は後で）</div>
+        <div class="chip sp" data-sp="テーブル">テーブル（番号は後で）</div>
+        <div class="chip sp" data-sp="貸切">貸切</div>
+        <div class="chip sp on" data-sp="">未定</div>
+      </div>
+      <div class="sub">連結するときは同じ種類を2つ以上タップ（例: 個室1と2）</div>
+      <div class="err" id="seatWarn"></div>
+    </div>
+
+    <div class="card">
+      <div class="label">コース</div>
+      <div class="chips">
+        <div class="chip course on" data-c="0">席のみ</div>
+        <div class="chip course" data-c="1">コースあり</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">受付方法</div>
+      <div class="chips">
+        ${['電話','LINE','その他'].map(r => `<div class="chip route ${r===state.route?'on':''}" data-r="${r}">${r}</div>`).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">備考</div>
+      <textarea id="noteInput" placeholder="例: 誕生日 / 子ども2名含む"></textarea>
+    </div>
+  `;
+  document.getElementById('bottom').style.display = 'block';
+  bind();
+  setDate(t);
+  update();
+}
+
+function bind() {
+  document.querySelectorAll('#dateChips .chip').forEach(el => el.onclick = () => setDate(el.dataset.date));
+  document.getElementById('dateInput').onchange = e => { if (e.target.value) setDate(e.target.value); };
+  document.getElementById('timeSel').onchange = e => { state.time = e.target.value; update(); };
+  document.getElementById('minus').onclick = () => { if (state.people > 1) state.people--; update(); };
+  document.getElementById('plus').onclick = () => { if (state.people < 60) state.people++; update(); };
+  document.getElementById('nameInput').oninput = e => { state.name = e.target.value; update(); };
+  document.getElementById('noteInput').oninput = e => { state.note = e.target.value; update(); };
+
+  document.querySelectorAll('.seat').forEach(el => el.onclick = () => {
+    const s = el.dataset.seat, kind = s.replace(/\d/g, '');
+    if (state.seatKind && state.seatKind !== kind) state.seat = [];   // 個室とテーブルは混ぜない
+    state.seatKind = kind;
+    state.seat = state.seat.includes(s) ? state.seat.filter(x => x !== s) : state.seat.concat(s).sort();
+    if (!state.seat.length) state.seatKind = '';
+    state.special = state.seat.length ? null : '';
+    update();
+  });
+  document.querySelectorAll('.sp').forEach(el => el.onclick = () => {
+    state.seat = []; state.seatKind = ''; state.special = el.dataset.sp; update();
+  });
+  document.querySelectorAll('.course').forEach(el => el.onclick = () => { state.course = el.dataset.c === '1'; update(); });
+  document.querySelectorAll('.route').forEach(el => el.onclick = () => { state.route = el.dataset.r; update(); });
+}
+
+function setDate(ymd) {
+  state.date = ymd;
+  document.getElementById('dateInput').value = ymd;
+  update();
+}
+
+function seatToken() {
+  if (state.seat.length) {
+    return state.seatKind + state.seat.map(s => s.replace(/\D/g, '')).join('+');
+  }
+  return state.special || '';   // 個室 / テーブル / 貸切 / ''(未定)
+}
+
+// BOTが読める一言に変換
+function buildMessage() {
+  const d = new Date(state.date + 'T12:00:00Z');
+  const md = (d.getUTCMonth() + 1) + '/' + d.getUTCDate();
+  const name = state.name.replace(/[\s　]+/g, '').replace(/(様|さん)$/, '');
+  const parts = ['予約', md, state.time, state.people + '名', name];
+  const st = seatToken(); if (st) parts.push(st);
+  if (state.course) parts.push('コース');
+  parts.push(state.route);
+  const note = state.note.replace(/[\s　]+/g, '・').trim();
+  if (note) parts.push('備考:' + note);
+  return parts.join(' ');
+}
+
+function update() {
+  // 見た目の切り替え
+  document.querySelectorAll('#dateChips .chip').forEach(el => el.classList.toggle('on', el.dataset.date === state.date));
+  document.getElementById('peopleNum').textContent = state.people + '名';
+  document.querySelectorAll('.seat').forEach(el => el.classList.toggle('on', state.seat.includes(el.dataset.seat)));
+  document.querySelectorAll('.sp').forEach(el => el.classList.toggle('on', !state.seat.length && el.dataset.sp === state.special));
+  document.querySelectorAll('.course').forEach(el => el.classList.toggle('on', (el.dataset.c === '1') === state.course));
+  document.querySelectorAll('.route').forEach(el => el.classList.toggle('on', el.dataset.r === state.route));
+
+  // 人数オーバーの注意
+  const cap = state.seat.reduce((a, s) => a + SEAT_MAX[s], 0);
+  document.getElementById('seatWarn').textContent =
+    (cap && state.people > cap) ? `⚠ 選んだ席は${cap}名までです` : '';
+
+  const ok = state.date && state.time && state.people > 0 && state.name.trim();
+  document.getElementById('sendBtn').disabled = !ok;
+  document.getElementById('preview').textContent = ok
+    ? '送る内容: ' + buildMessage()
+    : 'お名前を入れると送れます';
+}
+
+async function send() {
+  const btn = document.getElementById('sendBtn');
+  const err = document.getElementById('err');
+  err.textContent = '';
+  btn.disabled = true;
+  const text = buildMessage();
+  try {
+    await liff.sendMessages([{ type: 'text', text: text }]);
+    liff.closeWindow();
+  } catch (e) {
+    err.textContent = '送れませんでした: ' + (e.message || e) + '（予約用グループのトークにあるリンクから開いてください）';
+    btn.disabled = false;
+  }
+}
+
+// ===== 起動 =====
+(async () => {
+  try {
+    await liff.init({ liffId: LIFF_ID });
+    if (!liff.isLoggedIn()) { liff.login(); return; }
+    const ctx = liff.getContext();
+    if (!liff.isInClient() || !ctx || !['group', 'room', 'utou'].includes(ctx.type)) {
+      document.getElementById('app').innerHTML =
+        '<div class="msg">予約用グループのトーク画面に出ているリンクから開いてください。<br>（LINEアプリの中で開く必要があります）</div>';
+      return;
+    }
+    render();
+    document.getElementById('sendBtn').onclick = send;
+  } catch (e) {
+    document.getElementById('app').innerHTML = '<div class="msg">読み込みに失敗しました: ' + (e.message || e) + '</div>';
+  }
+})();
+</script>
+</body>
+</html>

@@ -111,17 +111,17 @@ function render() {
 
     <div class="card">
       <div class="label">席</div>
-      <div class="sub" style="margin:0 0 6px">個室</div>
+      <div class="sub" style="margin:0 0 6px">2階個室</div>
       <div class="grid5">${[1,2,3,4,5].map(n => `<div class="chip seat" data-seat="個室${n}">${n}<br><small>${SEAT_MAX['個室'+n]}名</small></div>`).join('')}</div>
       <div class="sub" style="margin:10px 0 6px">テーブル</div>
       <div class="grid5">${[1,2,3,4,5].map(n => `<div class="chip seat" data-seat="テーブル${n}">${n}<br><small>${SEAT_MAX['テーブル'+n]}名</small></div>`).join('')}</div>
       <div class="chips" style="margin-top:10px">
-        <div class="chip sp" data-sp="個室">個室（番号は後で）</div>
+        <div class="chip sp" data-sp="個室">2階個室（番号は後で）</div>
         <div class="chip sp" data-sp="テーブル">テーブル（番号は後で）</div>
         <div class="chip sp" data-sp="貸切">貸切</div>
         <div class="chip sp on" data-sp="">未定</div>
       </div>
-      <div class="sub">連結するときは同じ種類を2つ以上タップ（例: 個室1と2）</div>
+      <div class="sub">連結するときは同じ種類を2つ以上タップ（例: 2階個室1と2）</div>
       <div class="err" id="seatWarn"></div>
     </div>
 

@@ -116,10 +116,12 @@ function hitsNow(list) {
 // 「直す」ボタンから開いたとき、今の内容をフォームに入れる
 function loadEditParams() {
   const P = new URLSearchParams(location.search);
-  if (!P.get('edit')) return;
-  EDIT_ID = P.get('edit');
+  // edit=予約ID →「直す」から（修正）、pre=1 → 予約の相談カードから（内容を入れた新規）
+  if (!P.get('edit') && !P.get('pre')) return;
+  EDIT_ID = P.get('edit') || '';
   if (P.get('d')) state.date = P.get('d').replace(/\//g, '-');
   if (P.get('t')) state.time = P.get('t');
+  if (P.get('pre') && !P.get('r')) state.route = 'LINE';
   if (P.get('p')) state.people = Number(P.get('p')) || 2;
   state.name = P.get('n') || '';
   state.course = P.get('c') === '1';

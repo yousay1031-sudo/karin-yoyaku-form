@@ -47,6 +47,19 @@
   .dayList .r { display:flex; gap:8px; }
   .dayList .t { font-weight:bold; min-width:44px; }
   .dayList .s { margin-left:auto; color:var(--sub); }
+  .mItem { border-top:1px solid var(--line); padding:12px 0; }
+  .mItem:first-child { border-top:none; }
+  .mItem.focus { background:#fff6f5; margin:0 -12px; padding:12px; }
+  .mRow { display:flex; gap:8px; align-items:baseline; font-size:16px; }
+  .mRow .s { margin-left:auto; color:var(--sub); font-size:14px; }
+  .btns { display:flex; gap:8px; margin-top:8px; }
+  .btn { flex:1; padding:11px; border-radius:8px; border:1px solid var(--line); background:#fff;
+         font-size:15px; font-weight:bold; color:var(--text); }
+  .btn.danger { background:#c5221f; border-color:#c5221f; color:#fff; }
+  .btn:disabled { opacity:.5; }
+  .confirm { margin-top:8px; padding:10px; background:#fdecea; border-radius:8px; font-size:14px;
+             color:#8c1d17; font-weight:bold; }
+  .back { display:inline-block; margin:0 0 10px; font-size:14px; color:var(--main); background:none; border:none; padding:4px 0; }
 </style>
 </head>
 <body>
@@ -69,6 +82,10 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbxMW8vbtY66Vt2M6RYn6K1I
 // ===== 状態 =====
 const state = { date:'', time:'19:00', people:2, name:'', phone:'', seat:[], seatKind:'', special:'', course:false, route:'電話', note:'' };
 let HAS_TEL = false;   // 修正のとき、すでに電話番号が登録されているか
+// 画面：form＝入力・修正、manage＝その日の予約を選んで「直す」「取り消す」
+let MODE = 'form';
+const MANAGE = { date: '', id: '', act: 'edit', confirmId: '', sending: false };
+let FROM_MANAGE = false;
 let EDIT_ID = '';   // 「直す」ボタンから開いたときの予約ID
 
 // ===== 空き状況（その日の予約） =====
@@ -116,6 +133,15 @@ function hitsNow(list) {
 // 「直す」ボタンから開いたとき、今の内容をフォームに入れる
 function loadEditParams() {
   const P = new URLSearchParams(location.search);
+  // mode=manage → 一覧カードの「予約を編集」「取り消す」から
+  if (P.get('mode') === 'manage') {
+    MODE = 'manage';
+    MANAGE.date = (P.get('d') || '').replace(/\//g, '-');
+    MANAGE.id = P.get('id') || '';
+    MANAGE.act = P.get('act') === 'cancel' ? 'cancel' : 'edit';
+    if (MANAGE.id && MANAGE.act === 'cancel') MANAGE.confirmId = MANAGE.id;
+    return;
+  }
   // edit=予約ID →「直す」から（修正）、pre=1 → 予約の相談カードから（内容を入れた新規）
   if (!P.get('edit') && !P.get('pre')) return;
   EDIT_ID = P.get('edit') || '';
@@ -128,13 +154,126 @@ function loadEditParams() {
   state.route = P.get('r') || '電話';
   state.note = P.get('no') || '';
   HAS_TEL = P.get('tel') === '1';
-  const s = P.get('s') || '未定';
+  setSeatFrom(P.get('s') || '未定');
+}
+
+// 「個室1+個室2」「貸切」「未定」をフォームの席の選択にする
+function setSeatFrom(s) {
   state.seat = []; state.seatKind = ''; state.special = '';
   if (s === '貸切') state.special = '貸切';
   else if (s !== '未定') {
-    const list = s.split('+').filter(x => SEAT_MAX[x]);
+    const list = String(s).split('+').filter(x => SEAT_MAX[x]);
     if (list.length) { state.seat = list.sort(); state.seatKind = list[0].replace(/\d/g, ''); state.special = null; }
   }
+}
+
+// ===== 予約を選んで直す・取り消す画面 =====
+function renderManage() {
+  MODE = 'manage';
+  const t = todayJst();
+  document.getElementById('title').textContent = MANAGE.act === 'cancel' ? '🗑 予約の取り消し' : '✏️ 予約を編集・予約を取り消す';
+  document.getElementById('bottom').style.display = 'none';
+  document.getElementById('app').innerHTML = `
+    <div class="card">
+      <div class="label">日付</div>
+      <div class="chips" id="mDateChips">
+        ${[0,1,2].map(i => `<div class="chip" data-date="${addDays(t,i)}">${['今日','明日','明後日'][i]} ${dateLabel(addDays(t,i))}</div>`).join('')}
+      </div>
+      <div style="margin-top:8px"><input type="date" id="mDateInput"></div>
+    </div>
+    <div class="card">
+      <div class="label" id="mTitle">予約</div>
+      <div id="mList"><div class="msg">読み込み中…</div></div>
+    </div>`;
+  document.querySelectorAll('#mDateChips .chip').forEach(el => el.onclick = () => mSetDate(el.dataset.date));
+  document.getElementById('mDateInput').onchange = e => { if (e.target.value) mSetDate(e.target.value); };
+  document.getElementById('mList').onclick = onManageClick;
+  mSetDate(MANAGE.date || t);
+}
+
+function mSetDate(ymd) {
+  if (MANAGE.date !== ymd) MANAGE.confirmId = '';
+  MANAGE.date = ymd;
+  state.date = ymd;
+  document.getElementById('mDateInput').value = ymd;
+  document.querySelectorAll('#mDateChips .chip').forEach(el => el.classList.toggle('on', el.dataset.date === ymd));
+  update();
+  loadAvail(ymd);
+}
+
+function renderManageList() {
+  const box = document.getElementById('mList');
+  if (!box) return;
+  const title = document.getElementById('mTitle');
+  title.textContent = dateLabel(MANAGE.date) + 'の予約';
+  if (availState === 'off') { box.innerHTML = '<div class="msg">API_URLが未設定のため使えません</div>'; return; }
+  if (availState === 'loading') { box.innerHTML = '<div class="msg">読み込み中…</div>'; return; }
+  if (availState === 'err') { box.innerHTML = '<div class="msg">読み込めませんでした：' + esc(availErr) + '</div>'; return; }
+  const j = availCache[MANAGE.date];
+  if (!j) return;
+  const list = j.reservations;
+  title.textContent = dateLabel(MANAGE.date) + 'の予約（' + list.length + '件）';
+  let head = '';
+  if (MANAGE.id && !list.some(r => r.id === MANAGE.id)) {
+    head = '<div class="err" style="margin-bottom:8px">選んだ予約はこの日に見つかりません（取り消し済みか、日付が変わった可能性があります）</div>';
+  }
+  if (!list.length) { box.innerHTML = head + '<div class="msg">この日の予約はありません</div>'; return; }
+  box.innerHTML = head + list.map(r => {
+    const sub = [r.route, r.course === '1' ? 'コース' : '', r.note].filter(Boolean).join('・');
+    const seat = String(r.seat).replace(/\+(個室|テーブル)/g, '+');
+    const focus = r.id === MANAGE.id ? ' focus' : '';
+    const ctl = MANAGE.confirmId === r.id
+      ? `<div class="confirm">この予約を取り消しますか？${r.route === '食べログ' ? '<br><span style="font-weight:normal">※食べログの予約です。食べログ側の取り消しもお願いします</span>' : ''}
+           <div class="btns"><button class="btn" data-act="no">やめる</button>
+           <button class="btn danger" data-act="doCancel" data-id="${esc(r.id)}" ${MANAGE.sending ? 'disabled' : ''}>予約を取り消す</button></div></div>`
+      : `<div class="btns"><button class="btn" data-act="edit" data-id="${esc(r.id)}">予約を編集</button>
+           <button class="btn" data-act="cancel" data-id="${esc(r.id)}">予約を取り消す</button></div>`;
+    return `<div class="mItem${focus}"><div class="mRow"><b>${esc(r.time)}</b><span>${esc(r.people)}名 ${esc(r.name)}様</span><span class="s">${esc(seat)}</span></div>
+      ${sub ? `<div class="sub" style="margin-top:2px">${esc(sub)}</div>` : ''}${ctl}</div>`;
+  }).join('');
+  const f = box.querySelector('.mItem.focus');
+  if (f && !MANAGE.scrolled) { MANAGE.scrolled = true; f.scrollIntoView({ block: 'center' }); }
+}
+
+async function onManageClick(e) {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const act = b.dataset.act, id = b.dataset.id;
+  const j = availCache[MANAGE.date];
+  const r = j && j.reservations.find(x => x.id === id);
+  if (act === 'no') { MANAGE.confirmId = ''; renderManageList(); return; }
+  if (act === 'cancel') { MANAGE.confirmId = id; renderManageList(); return; }
+  if (act === 'edit' && r) { startEdit(r); return; }
+  if (act === 'doCancel' && r) {
+    MANAGE.sending = true; renderManageList();
+    const md = dateLabel(MANAGE.date).replace(/（.）/, '');
+    try {
+      await liff.sendMessages([{ type: 'text', text: `【フォーム】予約取消 ID:${r.id} ${md} ${r.time} ${r.name}様` }]);
+      liff.closeWindow();
+    } catch (err) {
+      MANAGE.sending = false; renderManageList();
+      alert('送れませんでした: ' + (err.message || err));
+    }
+  }
+}
+
+// 一覧から「直す」を選んだら、その予約を入れた修正フォームにする
+function startEdit(r) {
+  MODE = 'form';
+  FROM_MANAGE = true;
+  EDIT_ID = r.id;
+  state.date = MANAGE.date;
+  state.time = r.time;
+  state.people = Number(r.people) || 2;
+  state.name = r.name || '';
+  state.phone = '';
+  state.course = r.course === '1';
+  state.route = r.route || '電話';
+  state.note = r.note || '';
+  HAS_TEL = r.hasTel === '1';
+  setSeatFrom(r.seat || '未定');
+  render();
+  window.scrollTo(0, 0);
 }
 const WEEK = ['日','月','火','水','木','金','土'];
 const SEAT_MAX = { 'テーブル1':3,'テーブル2':5,'テーブル3':5,'テーブル4':5,'テーブル5':5,
@@ -171,10 +310,11 @@ function render() {
   if (!times.includes(state.time)) { times.push(state.time); times.sort(); }
   const routes = EDIT_ID && state.route === '食べログ' ? ['電話','LINE','食べログ','その他'] : ['電話','LINE','その他'];
   if (EDIT_ID) {
-    document.getElementById('title').textContent = '✏️ 予約の修正';
-    document.getElementById('sendBtn').textContent = '修正を送る';
+    document.getElementById('title').textContent = '✏️ 予約の編集';
+    document.getElementById('sendBtn').textContent = '編集を送る';
   }
   document.getElementById('app').innerHTML = `
+    ${FROM_MANAGE ? '<button type="button" class="back" id="backBtn">← 予約の一覧に戻る</button>' : ''}
     <div class="card">
       <div class="label req">日付</div>
       <div class="chips" id="dateChips">
@@ -253,6 +393,9 @@ function render() {
   `;
   document.getElementById('bottom').style.display = 'block';
   bind();
+  const back = document.getElementById('backBtn');
+  if (back) back.onclick = () => { EDIT_ID = ''; FROM_MANAGE = false;
+    document.getElementById('sendBtn').textContent = 'グループに送って登録'; renderManage(); };
   document.getElementById('nameInput').value = state.name;
   document.getElementById('noteInput').value = state.note;
   setDate(state.date || t);
@@ -318,6 +461,7 @@ function buildMessage(telKey) {
 }
 
 function update() {
+  if (MODE === 'manage') { renderManageList(); return; }
   // 見た目の切り替え
   document.querySelectorAll('#dateChips .chip').forEach(el => el.classList.toggle('on', el.dataset.date === state.date));
   document.getElementById('peopleNum').textContent = state.people + '名';
@@ -413,8 +557,8 @@ async function send() {
       return;
     }
     loadEditParams();
-    render();
     document.getElementById('sendBtn').onclick = send;
+    if (MODE === 'manage') renderManage(); else render();
   } catch (e) {
     document.getElementById('app').innerHTML = '<div class="msg">読み込みに失敗しました: ' + (e.message || e) + '</div>';
   }
